@@ -241,8 +241,8 @@ async function loadMe(){
     const fields=[
       ['Employee ID',employee.employee_id],
       ['Division',employee.department],
-      ['Location',employee.location],
-      ['Department',employee.division]
+      ['Department',employee.division],
+      ['Location',employee.location]
     ];
     $('#profile').innerHTML=fields.map(([a,b])=>`<div><label>${a}</label><strong>${esc(b)}</strong></div>`).join('');
     renderRequests(requests);
