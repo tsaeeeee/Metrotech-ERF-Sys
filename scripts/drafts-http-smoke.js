@@ -53,7 +53,8 @@ try{
   await stop();await start();
   assert.equal((await http(`/api/drafts/${id}`,cookie)).data.payload.editor.purpose,'Incomplete receipt','Draft survives app recreation with the same data directory.');
   assert.deepEqual((await http(draft.files[0].url,cookie)).data,proof);
-  const updated=await http(`/api/drafts/${id}`,cookie,'PUT',form(payload('ECF',[payment]),1,'payment_0'));
+  const destination={mode:'manual',bankCode:'014',paymentTo:'Draft recipient',accountNumber:'000123'};
+  const updated=await http(`/api/drafts/${id}`,cookie,'PUT',form({...payload('ECF',[payment]),paymentDestination:destination},1,'payment_0'));
   assert.equal(updated.status,200,JSON.stringify(updated.data));assert.equal(updated.data.version,2);
   assert.equal((await http(`/api/drafts/${id}`,cookie,'PUT',form(payload('ECF'),1))).status,409);
   assert.equal((await http(`/api/drafts/${id}`,cookie,'DELETE',{version:1})).status,409);
@@ -66,7 +67,16 @@ try{
   assert(!(await http('/api/drafts',cookie)).data.drafts.some(d=>d.id===id));
   assert.equal((await http(`/api/drafts/${id}`,cookie,'DELETE',{version:2})).status,409);
   const detail=await http(`/api/requests/${id}`,cookie);assert.equal(detail.status,200);assert(detail.data.documents.packet);
+  assert.equal(detail.data.request.payment_to,destination.paymentTo);
+  assert.equal(detail.data.request.bank_name,'BCA');assert.equal(detail.data.request.account_number,'000123');
   assert.equal((await http(`/api/requests/${id}/approve`,approver,'POST',{decision:'APPROVE'})).status,409,'Draft submission must preserve stage order.');
+
+  const bankDraft=(await http('/api/drafts',cookie,'POST',form({...payload('ERF',[payment]),paymentDestination:destination}))).data;
+  const bankSubmitted=await http(`/api/drafts/${bankDraft.id}/submit`,cookie,'POST',{version:1});
+  assert.equal(bankSubmitted.status,200,JSON.stringify(bankSubmitted.data));
+  const bankDetail=(await http(`/api/requests/${bankDraft.id}`,cookie)).data.request;
+  assert.equal(bankDetail.payment_to,destination.paymentTo);
+  assert.equal(bankDetail.account_number,'000123');
 
   // Recovery after the request transaction commits but document generation fails.
   const recovery=(await http('/api/drafts',cookie,'POST',form(payload('ERF',[payment])))).data;

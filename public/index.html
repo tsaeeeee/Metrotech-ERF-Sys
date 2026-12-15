@@ -126,6 +126,7 @@
 <div id="workflowDashboard">
 <section id="requestForm" class="card hidden">
 <div id="emsClaimFields" class="ems-claim-fields hidden">
+  <div id="claimAccount"></div>
   <div class="field"><label for="emsServiceOrder">Service order number (optional)</label><input id="emsServiceOrder" maxlength="100" placeholder="Service order number"></div>
 </div>
 <div class="row">
@@ -145,19 +146,7 @@
         <span id="categoryLabel" class="custom-select-placeholder">Select category</span>
         <span class="custom-select-chevron">⌄</span>
       </button>
-      <div id="categoryMenu" class="custom-select-menu hidden" role="listbox">
-        <button type="button" data-value="Cash Deposit" onclick="selectCategory('Cash Deposit')">Cash Deposit</button>
-        <button type="button" data-value="Akamai Expenses - Maintenance" onclick="selectCategory('Akamai Expenses - Maintenance')">Akamai Expenses - Maintenance</button>
-        <button type="button" data-value="Akamai Expenses - Deployment" onclick="selectCategory('Akamai Expenses - Deployment')">Akamai Expenses - Deployment</button>
-        <button type="button" data-value="Warehouse Expenses" onclick="selectCategory('Warehouse Expenses')">Warehouse Expenses</button>
-        <button type="button" data-value="Bank Action" onclick="selectCategory('Bank Action')">Bank Action</button>
-        <button type="button" data-value="Team Growth &amp; Expenses" onclick="selectCategory('Team Growth & Expenses')">Team Growth &amp; Expenses</button>
-        <button type="button" data-value="Helper Fee" onclick="selectCategory('Helper Fee')">Helper Fee</button>
-        <button type="button" data-value="Tools" onclick="selectCategory('Tools')">Tools</button>
-        <button type="button" data-value="Other" onclick="selectCategory('Other')">Other</button>
-        <button type="button" data-value="Travel Expense" onclick="selectCategory('Travel Expense')">Travel Expense</button>
-        <button type="button" data-value="Office Supplies &amp; Expenses" onclick="selectCategory('Office Supplies & Expenses')">Office Supplies &amp; Expenses</button>
-      </div>
+      <div id="categoryMenu" class="custom-select-menu hidden" role="listbox"></div>
     </div>
   </div>
   <div class="field purpose"><label>Purpose</label><input id="purpose" type="text" placeholder="Describe"></div>
@@ -194,7 +183,7 @@
 <div id="empty" class="empty">No requests yet.</div>
 <div class="table-wrap">
 <table id="table" class="hidden">
-<thead><tr><th>Ref No</th><th>Requestor</th><th>Purpose</th><th>Date</th><th class="money">Total</th><th class="status-col">Status</th><th class="rev-col">Rev</th><th class="action-col"></th></tr></thead>
+<thead><tr><th>Ref No</th><th>Requestor</th><th>Purpose</th><th>Date</th><th class="money">Total</th><th class="status-col">Status</th><th class="payment-col hidden">Payment Status</th><th class="rev-col">Rev</th><th class="action-col"></th></tr></thead>
 <tbody id="tbody"></tbody>
 </table>
 </div>
@@ -217,7 +206,7 @@
   <div id="decisionHistoryEmpty" class="empty">No requests to track yet.</div>
   <div class="table-wrap">
     <table id="decisionHistoryTable" class="request-list-table hidden">
-      <thead><tr><th>Ref No</th><th>Requestor</th><th>Purpose</th><th>Date</th><th class="money">Total</th><th class="status-col">Status</th><th class="rev-col">Rev</th><th class="action-col"></th></tr></thead>
+      <thead><tr><th>Ref No</th><th>Requestor</th><th>Purpose</th><th>Date</th><th class="money">Total</th><th class="status-col">Status</th><th class="payment-col hidden">Payment Status</th><th class="rev-col">Rev</th><th class="action-col"></th></tr></thead>
       <tbody id="decisionHistoryBody"></tbody>
     </table>
   </div>
@@ -249,7 +238,7 @@
               <th>Name</th>
               <th>Email</th>
               <th>Employee ID</th>
-              <th>Department</th>
+              <th>Division</th>
               <th>Role</th>
               <th>Signature</th>
               <th>Setup</th>
@@ -409,7 +398,7 @@
 </section>
 </div>
 
-<div id="profileModal" class="modal hidden" onclick="profileBackdrop(event)">
+<div id="profileModal" class="modal hidden">
   <div class="profile-modal-panel">
     <div class="modal-head">
       <div><h2>My Profile</h2><p class="muted">Profile information is managed by Administrator.</p></div>
@@ -502,7 +491,7 @@
   </div>
 </div>
 
-<div id="adminUserModal" class="modal hidden" onclick="adminUserBackdrop(event)">
+<div id="adminUserModal" class="modal hidden">
   <div class="profile-modal-panel admin-user-modal-panel">
     <div class="modal-head">
       <div>
@@ -520,9 +509,9 @@
         <input id="adminPassword" type="password" autocomplete="new-password">
       </div>
       <div class="field"><label>Employee ID</label><input id="adminEmployeeId" required></div>
-      <div class="field"><label>Department</label><input id="adminDepartment" required></div>
+      <div class="field"><label>Division</label><input id="adminDepartment" required></div>
       <div class="field"><label>Location</label><input id="adminLocation" required></div>
-      <div class="field"><label>Division</label><input id="adminDivision" required></div>
+      <div class="field"><label>Department</label><input id="adminDivision" required></div>
       <div class="field admin-role-field">
         <label>Role</label>
         <input id="adminRole" type="hidden" value="REQUESTOR" required>
@@ -552,7 +541,7 @@
   </div>
 </div>
 
-<div id="approvalRecallModal" class="modal hidden" onclick="if(event.target===this) closeApprovalRecall()" onkeydown="approvalRecallKeydown(event)">
+<div id="approvalRecallModal" class="modal hidden" onkeydown="approvalRecallKeydown(event)">
   <form class="approval-recall-panel" role="dialog" aria-modal="true" aria-labelledby="approvalRecallTitle" aria-describedby="approvalRecallDescription" onsubmit="submitApprovalRecall(event)">
     <h2 id="approvalRecallTitle">Recall approval</h2>
     <p id="approvalRecallDescription" class="muted">Return this request to the Requestor for revision. It will require a new review and approval. The previous approved PDF stays in the audit trail.</p>
@@ -568,7 +557,7 @@
   </form>
 </div>
 
-<div id="detailModal" class="modal hidden" onclick="modalBackdrop(event)">
+<div id="detailModal" class="modal hidden">
   <div class="modal-panel">
     <div class="modal-head">
       <div><h2 id="detailRef">Expense Request</h2><p id="detailMeta" class="muted"></p></div>
@@ -580,6 +569,7 @@
 
     <div class="detail-content">
     <div id="detailSummary" class="detail-summary"></div>
+    <section id="paymentSection" class="detail-section hidden"></section>
 
     <div class="detail-section">
       <h3>Payment Details</h3>

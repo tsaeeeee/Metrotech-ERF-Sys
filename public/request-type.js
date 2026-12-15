@@ -702,6 +702,7 @@ submitExpense=async function(){
     const fd=new FormData();
     if(window.emsSubmissionOptions)for(const [key,value] of Object.entries(window.emsSubmissionOptions))fd.append(key,String(value));
     fd.append('requestType',rtRequestType);
+    fd.append('paymentDestination',JSON.stringify(claimAccountValue()));
     fd.append('items',JSON.stringify(payments.map(x=>({
       category:x.category,
       purpose:x.purpose,

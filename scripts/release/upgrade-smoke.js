@@ -63,6 +63,7 @@ try{
 
   await client.query(await fs.readFile(new URL('../../sql/migrations/019-executive-workflow.sql',import.meta.url),'utf8'));
   await client.query(await fs.readFile(new URL('../../sql/migrations/020-cash-tracker.sql',import.meta.url),'utf8'));
+  await client.query(await fs.readFile(new URL('../../sql/migrations/021-request-payments.sql',import.meta.url),'utf8'));
   server=spawn(process.execPath,['--import','./src/ecf-profile-preload.js','src/server.js'],{
     env:{...process.env,POSTGRES_DB:'ems_upgrade_ci',APP_CONFIG_MASTER_KEY:'upgrade-ci-key',
       PORT:'18990',PDF_DIR:'/tmp/ems-upgrade-ci',PDF_MODE:'mock',MAIL_GATEWAY_URL:'',MAIL_GATEWAY_SECRET:''},
@@ -91,6 +92,7 @@ try{
     for(const row of records){
       const response=await fetch(base+`/api/requests/${row.id}`,{headers});assert.equal(response.status,200);
       const detail=await response.json();assert.equal(detail.request.status,row.status);
+      assert.equal(detail.request.payment_status,row.status==='APPROVED'?'UNVERIFIED':null);
       assert.equal(detail.items.length,1);assert.equal(detail.actions.length,1);
       if(row.status==='APPROVED'){
         const download=await fetch(base+`/api/requests/${row.id}/form/download`,{headers});

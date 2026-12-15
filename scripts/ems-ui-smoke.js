@@ -63,7 +63,7 @@ async function session(user,{signedIn=true,dashboard={totals:[],trend:[],categor
   page.setDefaultTimeout(10000);
   page.on('pageerror',error=>errors.push(error.message));
   let active=signedIn?user:null;
-  let historyStatus=initialHistoryStatus;
+  let historyStatus=initialHistoryStatus,paid=false;
   const writes=[];
   await page.route(`${origin}/api/**`,async route=>{
     const request=route.request(),path=new URL(request.url()).pathname;
@@ -88,17 +88,20 @@ async function session(user,{signedIn=true,dashboard={totals:[],trend:[],categor
     else if(path==='/api/ems/dashboard/requests'){
       const query=new URL(request.url()).searchParams,state=query.get('state'),form=query.get('formType');
       const stage=user.ecfRole==='CHECKER'?'PENDING_CHECK':user.role==='APPROVER'?'PENDING_APPROVAL':'PENDING_REVIEW';
-      const history={...row('ECF',historyStatus,'history'),waiting_for_role:{PENDING_CHECK:'Checker',PENDING_REVIEW:'Reviewer',PENDING_APPROVAL:'Approver'}[historyStatus],waiting_for_name:'UI Assigned Person'};
+      const history={...row('ECF',historyStatus,'history'),payment_status:paid?'PAID':'UNPAID',waiting_for_role:{PENDING_CHECK:'Checker',PENDING_REVIEW:'Reviewer',PENDING_APPROVAL:'Approver'}[historyStatus],waiting_for_name:'UI Assigned Person'};
       const requests=form!=='ALL'?[row(form,state==='approved'?'APPROVED':'PENDING_REVIEW','filtered')]:
         state==='approved'?(historyStatus==='APPROVED'?[history]:[]):
         state==='action'?[row('ECF',stage,'task')]:historyStatus!=='APPROVED'?[history]:user.ecfRole==='REQUESTOR'?[revisionRow]:[row('ECF',stage,'task')];
       data={requests,total:requests.length,offset:0,limit:50};
     }
+    else if(path==='/api/profile/payment/read')data={paymentProfile:{paymentTo:'Test User',bankName:'Bank Mandiri',bankCode:'008',accountNumber:'001234567890'}};
+    else if(path==='/api/profile/payment/banks/read')data={banks:[{name:'Bank Mandiri',code:'008'},{name:'BCA',code:'014'}]};
     else if(path==='/api/drafts')data={drafts:[]};
+    else if(path==='/api/requests/history/payment'&&method==='POST'){paid=true;data={payment_status:'PAID'}}
     else if(path==='/api/requests/task' || path==='/api/requests/history'){
       const state=path.endsWith('history')?historyStatus:user.ecfRole==='CHECKER'?'PENDING_CHECK':
         user.role==='REVIEWER'?'PENDING_REVIEW':'PENDING_APPROVAL';
-      data={request:{...row('ECF',state,path.split('/').pop()),checker_name:'UI Checker',
+      data={request:{...row('ECF',state,path.split('/').pop()),checker_name:'UI Checker',payment_status:paid?'PAID':'UNPAID',can_confirm_payment:user.role==='REVIEWER'&&!paid,
         reviewer_name:'UI Reviewer',approver_name:'UI Approver',
         payment_to:'Test Account Holder',bank_name:'Test Bank',bank_code:'008',account_number:'001234567890'},items:[],documents:{},
         actions:[{action:'CHECK_APPROVED',actor_name:'UI Checker',actor_role:'REQUESTOR',created_at:'2026-09-25'}]};
@@ -163,8 +166,7 @@ async function assertAdmin(page){
 
 async function addPayment(page,purpose,{evidence=false}={}){
   await page.locator('#categoryButton').click();
-  const claim=await page.evaluate(()=>emsFormView==='ecf');
-  await page.locator(claim?'#categoryMenu [data-value="Transportation"]':'#categoryMenu [data-value="Travel Expense"]').click();
+  await page.locator('#categoryMenu [data-value="Transportation"]').click();
   await page.locator('#purpose').fill(purpose);
   await page.locator('#paymentDate').fill('2026-09-23');
   await page.locator('#amount').fill('100000');
@@ -624,6 +626,22 @@ try{
     await denied.context.close();
   }
 
+  const payer=await session(employee('REVIEWER'));
+  const pp=payer.page;
+  await pp.locator('[data-ems-view="history"]').click();
+  await pp.locator('#decisionHistoryBody .payment-unpaid').waitFor();
+  await pp.locator('#decisionHistoryBody').getByRole('button',{name:'Open',exact:true}).click();
+  const submitPayment=pp.locator('.payment-confirm [type=submit]');
+  await pp.locator('.payment-confirm [name=confirmed]').check();
+  assert(await submitPayment.isDisabled());
+  await pp.locator('.payment-confirm input[type=file]').setInputFiles({name:'receipt.pdf',mimeType:'application/pdf',buffer:Buffer.from('test')});
+  await pp.locator('#detailModal').dispatchEvent('click');
+  assert(await submitPayment.isEnabled());
+  await submitPayment.click();
+  await pp.locator('#decisionHistoryBody .payment-paid').waitFor();
+  assert.equal(await pp.locator('#decisionHistoryBody [data-recall-role]').count(),0);
+  await payer.context.close();
+
   const ecfOnly=await session(employee('NONE','REQUESTOR'));
   await ecfOnly.page.locator('[data-ems-view="ecf"]').click();
   const claimOptions=await ecfOnly.page.locator('#categoryMenu button').allTextContents();
@@ -655,9 +673,13 @@ try{
   const requestor=await session(employee('REQUESTOR'));
   const page=requestor.page;
   await page.locator('[data-ems-view="erf"]').click();
+  assert.equal(await page.locator('#claimDestination').inputValue(),'none');
+  await page.locator('#claimDestinationButton').click();
+  await page.locator('#claimDestinationMenu [data-value=profile]').click();
+  await page.waitForFunction(()=>document.querySelector('#claimAccountSummary').textContent.includes('7890'));
   await addPayment(page,'ERF draft');
   await page.locator('#categoryButton').click();
-  await page.locator('#categoryMenu [data-value="Cash Deposit"]').click();
+  await page.locator('#categoryMenu [data-value="Meals"]').click();
   await page.locator('#purpose').fill('Unfinished ERF payment');
   await page.locator('#evidence').setInputFiles({name:'unfinished.pdf',mimeType:'application/pdf',buffer:Buffer.from('UI fixture')});
   await page.locator('[data-ems-view="ecf"]').click();
@@ -668,10 +690,10 @@ try{
   await page.locator('[data-ems-view="erf"]').click();
   assert((await page.locator('#paymentBody').innerText()).includes('ERF draft'));
   assert(!(await page.locator('#paymentBody').innerText()).includes('ECF draft'));
+  assert.equal(await page.locator('#claimDestination').inputValue(),'profile');
   assert.equal(await page.locator('#purpose').inputValue(),'Unfinished ERF payment');
-  assert.equal(await page.locator('#category').inputValue(),'Cash Deposit');
-  assert(await page.locator('#categoryMenu [data-value="Cash Deposit"]').count());
-  assert.equal(await page.locator('#categoryMenu [data-value="Meals"]').count(),0);
+  assert.equal(await page.locator('#category').inputValue(),'Meals');
+  assert.deepEqual(await page.locator('#categoryMenu button').allTextContents(),claimOptions);
   assert.equal(await page.locator('#evidence').evaluate(el=>el.files[0]?.name),'unfinished.pdf');
   await page.locator('[data-ems-view="ecf"]').click();
   assert((await page.locator('#paymentBody').innerText()).includes('ECF draft'));
@@ -739,6 +761,12 @@ try{
   });
   const dp=drafting.page;
   await dp.locator('[data-ems-view="ecf"]').click();
+  await dp.locator('#claimDestinationButton').click();
+  await dp.locator('#claimDestinationMenu [data-value=manual]').click();
+  await dp.locator('#claimPayee').fill('Draft Payee');
+  await dp.locator('#claimBankButton').click();
+  await dp.locator('#claimBankMenu [data-value="014"]').click();
+  await dp.locator('#claimNumber').fill('000456');
   await dp.locator('#purpose').fill('Unfinished hotel claim');
   await dp.locator('#evidence').setInputFiles({name:'receipt.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4 draft')});
   await dp.locator('#saveDraftBtn').click();
@@ -748,6 +776,9 @@ try{
   await dp.locator('[data-ems-view="drafts"]').click();
   await dp.locator('#emsDraftRows').getByRole('button',{name:'Continue'}).click();
   await dp.locator('#requestForm').waitFor({state:'visible'});
+  await dp.locator('#claimBankButton').waitFor();
+  assert.equal(await dp.locator('#claimNumber').inputValue(),'000456');
+  assert.equal(await dp.locator('#claimBank').inputValue(),'014');
   assert.equal(await dp.locator('#purpose').inputValue(),'Unfinished hotel claim');
   assert.equal(await dp.locator('#evidence').evaluate(el=>el.files[0].name),'receipt.pdf');
   await dp.evaluate(()=>selectCategory('Accommodation'));
@@ -813,10 +844,15 @@ try{
         assert.equal(await editButton.innerText(),'');assert.equal(await editButton.getAttribute('aria-label'),'Edit entry');
         await editButton.click();await cp.locator('#cashEditForm').waitFor();
         await cp.locator('#cashEditForm [name=activity]').fill('Edited activity');
+        await cp.locator('#cashModal').dispatchEvent('click');
+        assert.equal(await cp.locator('#cashEditForm [name=activity]').inputValue(),'Edited activity');
+        await cp.locator('#cashEditCategoryButton').click();
+        await cp.locator('#cashEditCategoryMenu [data-value="Cash Deposit"]').click();
         await cp.locator('#cashEditForm [name=outcome]').fill('500.25');
         if(process.env.EMS_UI_SCREENSHOTS)await cp.screenshot({path:`${process.env.EMS_UI_SCREENSHOTS}/cash-edit-${viewport.width}.png`});
         await cp.locator('#cashEditForm [type=submit]').click();await cp.locator('#cashModal').waitFor({state:'detached'});
         const patched=cash.writes.filter(w=>w.method==='PATCH'&&w.path.includes('/api/cash/entries/')).at(-1);
+        assert.equal(JSON.parse(patched.body).category,'Cash Deposit');
         assert.equal(JSON.parse(patched.body).outcome,'500.25');assert.equal(JSON.parse(patched.body).version,1);
         await cp.locator('#cashRows [data-cash-delete]').click();await cp.locator('#cashDeleteForm').waitFor();
         const writesBefore=cash.writes.length;

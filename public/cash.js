@@ -8,7 +8,7 @@ const cashIcon=(action,id)=>{
   const label={open:'Open',edit:'Edit entry',delete:'Delete entry'}[action];
   return `<button type="button" class="btn ghost cash-icon ${action==='delete'?'cash-delete-icon':''}" data-cash-${action}="${esc(id)}" title="${label}" aria-label="${label}"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[action]}</svg></button>`;
 };
-const cashChanges=a=>a.before_data&&a.after_data&&a.action==='UPDATED'?`<dl class="cash-change-list">${['activity','income','outcome'].filter(k=>a.before_data[k]!==a.after_data[k]).map(k=>`<dt>${esc(k==='activity'?'Activity':k==='income'?'Income':'Outcome')}</dt><dd>${esc(k==='activity'?a.before_data[k]:cashMoney(a.before_data[k]))} → ${esc(k==='activity'?a.after_data[k]:cashMoney(a.after_data[k]))}</dd>`).join('')}</dl>`:'';
+const cashChanges=a=>a.before_data&&a.after_data&&a.action==='UPDATED'?`<dl class="cash-change-list">${['category','activity','income','outcome'].filter(k=>a.before_data[k]!==a.after_data[k]).map(k=>`<dt>${esc(k==='category'?'Category':k==='activity'?'Activity':k==='income'?'Income':'Outcome')}</dt><dd>${esc(['category','activity'].includes(k)?a.before_data[k]:cashMoney(a.before_data[k]))} → ${esc(['category','activity'].includes(k)?a.after_data[k]:cashMoney(a.after_data[k]))}</dd>`).join('')}</dl>`:'';
 const cashBusy=async(button,label,fn)=>{if(button.disabled)return;const original=button.textContent;button.disabled=true;button.textContent=label;try{await fn()}catch(e){msg(e.message,'err')}finally{button.disabled=false;button.textContent=original}};
 
 $('#emsNav [data-ems-view="home"]').insertAdjacentHTML('afterend','<button type="button" data-ems-view="cash" class="hidden" onclick="emsNavigate(\'cash\')">Cash Tracker</button>');
@@ -73,7 +73,7 @@ function cashDialog(title,content){
   modal.innerHTML=`<section class="profile-modal-panel cash-modal" role="dialog" aria-modal="true" aria-labelledby="cashModalTitle"><div class="modal-head"><h2 id="cashModalTitle">${esc(title)}</h2><button class="btn ghost" data-close>Close</button></div><div class="cash-modal-body">${content}</div></section>`;
   document.body.append(modal);document.body.classList.add('modal-open');
   const close=()=>{modal.remove();document.body.classList.remove('modal-open');returnFocus?.focus()};
-  modal.querySelector('[data-close]').onclick=close;modal.onclick=e=>{if(e.target===modal)close()};
+  modal.querySelector('[data-close]').onclick=close;
   modal.onkeydown=e=>{if(e.key==='Escape'){e.stopPropagation();close()}if(e.key==='Tab'){const nodes=[...modal.querySelectorAll('input,textarea,button')].filter(x=>!x.disabled&&x.offsetParent!==null);const first=nodes[0],last=nodes.at(-1);if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus()}}};
   modal.querySelector('input,button')?.focus();return {modal,close};
 }
@@ -91,9 +91,10 @@ async function cashEdit(id){
     const {entry:e}=await api(`/api/cash/entries/${id}/audit`);
     if(currentEmployee?.email!==owner||currentEmployee?.cash_access!=='MANAGE'||emsView!=='cash')return;
     if(e.voided)throw new Error('This entry was deleted or voided.');
-    const {modal,close}=cashDialog('Edit Entry',`<form id="cashEditForm" class="cash-form"><label class="span-2">Activity<textarea name="activity" maxlength="4000" rows="3" required>${esc(e.activity)}</textarea></label><label>Income<input name="income" inputmode="decimal" value="${esc(e.income)}" required></label><label>Outcome<input name="outcome" inputmode="decimal" value="${esc(e.outcome)}" required></label><button class="btn primary" type="submit">Save Changes</button></form>`);
+    const {modal,close}=cashDialog('Edit Entry',`<form id="cashEditForm" class="cash-form">${cashSelect('cashEditCategory','Category',cashState.categories.map(c=>[c,c]),e.category)}<label class="span-2">Activity<textarea name="activity" maxlength="4000" rows="3" required>${esc(e.activity)}</textarea></label><label>Income<input name="income" inputmode="decimal" value="${esc(e.income)}" required></label><label>Outcome<input name="outcome" inputmode="decimal" value="${esc(e.outcome)}" required></label><button class="btn primary" type="submit">Save Changes</button></form>`);
+    syncAdminWorkflowSelects();
     modal.querySelector('form').onsubmit=event=>{event.preventDefault();cashBusy(event.target.querySelector('[type=submit]'),'Saving…',async()=>{
-      await api(`/api/cash/entries/${id}`,{method:'PATCH',body:JSON.stringify({...Object.fromEntries(new FormData(event.target)),version:e.version})});close();await cashLoad();msg('Cash entry updated.');
+      await api(`/api/cash/entries/${id}`,{method:'PATCH',body:JSON.stringify({...Object.fromEntries(new FormData(event.target)),category:$('#cashEditCategory').value,version:e.version})});close();await cashLoad();msg('Cash entry updated.');
     })};
   }catch(e){msg(e.message,'err')}
 }

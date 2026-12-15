@@ -223,7 +223,37 @@ try{
   assert(archivedAgain.status===200 && approvedBytes.equals(Buffer.from(await archivedAgain.response.arrayBuffer())),
     'Reapproval must not overwrite the previous ECF archive.');
 
+  const current=(await getRequestDetail(id)).request;
+  assert(current.payment_status==='UNPAID','New approvals must start unpaid.');
+  const paymentUrl=`/api/requests/${id}/payment`;
+  const proofBytes=await evidence.save();
+  const transfer=({confirmed=true,bytes=proofBytes,rev=current.revision}={})=>{
+    const body=new FormData();
+    if(confirmed)body.set('confirmed','true');
+    body.set('revision',String(rev));
+    if(bytes)body.set('proof',new Blob([bytes],{type:'application/pdf'}),'receipt.pdf');
+    return body;
+  };
+  const pay=(body,cookie=reviewerCookie)=>request(paymentUrl,{method:'POST',body,cookie});
+  for(const cookie of [requestorCookie,checkerCookie,approverCookie])
+    assert((await pay(transfer(),cookie)).status===403,'Only the assigned reviewer can confirm payment.');
+  assert((await pay(transfer({confirmed:false}))).status===400,'Confirmation is required.');
+  assert((await pay(transfer({bytes:null}))).status===400,'Proof is required.');
+  assert((await pay(transfer({bytes:Buffer.from('not a PDF')}))).status===400,'Reject disguised files.');
+  assert((await pay(transfer({rev:current.revision-1}))).status===409,'Reject stale approval.');
+  const results=await Promise.all([pay(transfer()),pay(transfer())]);
+  assert(results.map(r=>r.status).sort().join()==='200,409','Only one payment may succeed: '+JSON.stringify(results.map(r=>r.data)));
+  const paid=await getRequestDetail(id);
+  assert(paid.request.status==='APPROVED'&&paid.request.payment_status==='PAID'&&
+    paid.actions.filter(a=>a.action==='PAYMENT_CONFIRMED'&&a.actor_role==='REVIEWER'&&a.actor_email===reviewer.email).length===1,'Payment must preserve approval and be audited once.');
+  const download=await request(paymentUrl+'/proof',{cookie:requestorCookie});
+  assert(download.status===200&&Buffer.from(await download.response.arrayBuffer()).equals(Buffer.from(proofBytes)),'Proof must match the upload.');
+  assert((await request(`/api/requests/${id}/recall`,{method:'POST',body:{reason:'Paid'},cookie:approverCookie})).status>=400,'Paid requests cannot be recalled.');
+  const history=await request('/api/ems/dashboard/requests?formType=ALL&state=approved&offset=0',{cookie:requestorCookie});
+  assert(history.data.requests.some(r=>r.id===id&&r.payment_status==='PAID'),'Paid must appear in history.');
+
   const ecfOnlyCookie=await login('workflow-ecf-only');
+  assert((await request(paymentUrl+'/proof',{cookie:ecfOnlyCookie})).status===404,'Another employee must not download the proof.');
   const ecfOnlyMe=await request('/api/me',{cookie:ecfOnlyCookie});
   assert(!ecfOnlyMe.data.history.some(row=>row.id===id),'Unrelated Requestor cannot see another claim in History.');
   assert((await request(`/api/requests/${id}`,{cookie:ecfOnlyCookie})).status===403,
@@ -240,11 +270,21 @@ try{
     category:'Testing',purpose:'ECF-only claim',paymentDate:'2026-09-23',amount:12000
   }]));
   claimForm.set('evidence_0',new Blob([await evidence.save()],{type:'application/pdf'}),'proof.pdf');
+  const profileBefore=await request('/api/profile/payment/read',{method:'POST',cookie:ecfOnlyCookie,body:{}});
+  const manual={mode:'manual',paymentTo:'Transfer Test',bankCode:'014',accountNumber:'000123'};
+  claimForm.set('paymentDestination',JSON.stringify({...manual,accountNumber:''}));
+  assert((await request('/api/ecf/claims',{method:'POST',body:claimForm,cookie:ecfOnlyCookie})).status===400,'Reject incomplete destination.');
+  claimForm.set('paymentDestination',JSON.stringify(manual));
   const ecfOnlyClaim=await request('/api/ecf/claims',{
     method:'POST',body:claimForm,cookie:ecfOnlyCookie
   });
   assert(ecfOnlyClaim.status===201,'ECF-only Requestor must be able to submit claims.');
   const ecfOnlyId=ecfOnlyClaim.data.requestId;
+  const manualClaim=(await getRequestDetail(ecfOnlyId)).request;
+  assert(manualClaim.payment_to===manual.paymentTo&&manualClaim.bank_name==='BCA'&&manualClaim.account_number==='000123','Snapshot manual beneficiary.');
+  assert(manualClaim.payment_status===null,'Pending requests must have no payment status.');
+  const profileAfter=await request('/api/profile/payment/read',{method:'POST',cookie:ecfOnlyCookie,body:{}});
+  assert(profileBefore.status===200&&JSON.stringify(profileBefore.data)===JSON.stringify(profileAfter.data),'Manual account must not overwrite My Profile.');
   assert((await request(`/api/requests/${ecfOnlyId}/recall`,{
     method:'POST',body:{},cookie:ecfOnlyCookie
   })).data.status==='RECALLED','ECF-only Requestor must be able to recall their claim.');
