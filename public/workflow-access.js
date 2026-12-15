@@ -35,11 +35,19 @@ function assignedRole(employee,request){
   return sameEmail(employee.email,request[stage[1]])?stage[0]:null;
 }
 
+// A bypass skips review but retains its original reviewer pool for settlement.
+function isPaymentReviewer(email,request){
+  if(sameEmail(email,request.requester_email))return false;
+  if(request.workflow_plan?.bypass)
+    return request.workflow_plan.reviewers?.some(r=>sameEmail(email,r.email))===true;
+  return sameEmail(email,request.reviewer_email);
+}
+
 function recallRole(employee,request){
   const form=request.form_type||'ERF';
   if(request.status!=='APPROVED' && sameEmail(employee?.email,request.requester_email))
     return hasRole(employee,form,'REQUESTOR')?'REQUESTOR':null;
-  if(request.status==='APPROVED' && hasRole(employee,form,'APPROVER') && sameEmail(employee.email,request.approver_email)) return 'APPROVER';
+  if(request.status==='APPROVED' && request.payment_status!=='PAID' && hasRole(employee,form,'APPROVER') && sameEmail(employee.email,request.approver_email)) return 'APPROVER';
   if(form==='ERF' && request.status==='PENDING_APPROVAL' && hasRole(employee,form,'REVIEWER') && sameEmail(employee.email,request.reviewer_email)) return 'REVIEWER';
   return null;
 }

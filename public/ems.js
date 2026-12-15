@@ -11,19 +11,16 @@ let emsSavedDraft=null;
 let emsDashboardFilter=null;
 let emsHistoryLoad=0;
 
-// Keep the original ERF options; ECF uses the claim category catalogue.
-const emsErfCategories=[...document.querySelectorAll('#categoryMenu button')].map(button=>button.dataset.value);
-const emsEcfCategories=[
+const emsPaymentCategories=[
   'Transportation','Accommodation','Meals','Office Supplies','Communication',
   'Project / Operational','Maintenance & Repair','Software / Subscription',
   'Training / Certification','Courier / Delivery','Others'
 ];
 
-function emsSetCategories(view){
+function emsSetCategories(){
   closeCategoryMenu();
-  const options=view==='ecf'?emsEcfCategories:emsErfCategories;
   const menu=$('#categoryMenu');
-  menu.replaceChildren(...options.map(value=>{
+  menu.replaceChildren(...emsPaymentCategories.map(value=>{
     const button=document.createElement('button');
     button.type='button';
     button.dataset.value=value;
@@ -31,6 +28,65 @@ function emsSetCategories(view){
     button.addEventListener('click',()=>selectCategory(value));
     return button;
   }));
+}
+
+function claimAccountSummary(account){
+  return [account.payment_to,account.bank_name,account.account_number?'•••• '+account.account_number.slice(-4):''].filter(Boolean).join(' · ');
+}
+
+function claimAccountValue(){
+  const mode=$('#claimDestination')?.value||'profile';
+  if(mode==='existing')return {mode,summary:$('#claimAccount').dataset.previous};
+  if(mode==='profile'||mode==='none')return {mode};
+  return {mode,paymentTo:$('#claimPayee').value,bankCode:$('#claimBank')?.value||$('#claimBankField').dataset.selected,
+    accountNumber:$('#claimNumber').value};
+}
+
+function renderClaimAccount(saved={}){
+  const host=$('#claimAccount');
+  const choices=[['profile','My Profile'],['manual','Another account']];
+  if(emsFormView==='erf')choices.unshift(['none','No bank account']);
+  host.dataset.previous=saved.summary||'';
+  if(revisionTarget)choices.unshift(['existing','Current request account']);
+  host.innerHTML=adminWorkflowSelect('claimDestination','Payment To','',choices,saved.mode||choices[0][0])+
+    `<div class="claim-account-fields hidden">
+      <div class="field"><label for="claimPayee">Beneficiary Name</label><input id="claimPayee" maxlength="160" autocomplete="off"></div>
+      <div id="claimBankField"></div>
+      <div class="field"><label for="claimNumber">Account Number</label><input id="claimNumber" maxlength="80" inputmode="numeric" autocomplete="off"></div>
+    </div><small class="muted" id="claimAccountSummary"></small>`;
+  const source=$('#claimDestination'),fields=$('.claim-account-fields'),bank=$('#claimBankField'),summary=$('#claimAccountSummary');
+  $('#claimPayee').value=saved.paymentTo||'';
+  $('#claimNumber').value=saved.accountNumber||'';
+  bank.dataset.selected=saved.bankCode||'';
+  async function loadBanks(){
+    bank.textContent='Loading banks…';
+    try{
+      const directory=await ecfLoadBankDirectory();
+      if(!directory.length)throw new Error('Bank list unavailable.');
+      if(!bank.isConnected)return;
+      bank.innerHTML=adminWorkflowSelect('claimBank','Bank','',[['','Select bank'],...directory.map(b=>[esc(b.code),esc(b.name+' ('+b.code+')')])],bank.dataset.selected);
+      syncAdminWorkflowSelects();
+    }catch{
+      bank.innerHTML='<button class="btn ghost" type="button">Retry bank list</button>';
+      bank.querySelector('button').onclick=loadBanks;
+    }
+  }
+  source.onchange=async()=>{
+    const mode=source.value;
+    fields.classList.toggle('hidden',mode!=='manual');
+    summary.textContent=mode==='existing'?host.dataset.previous:'';
+    if(mode==='manual'&&!bank.childNodes.length)loadBanks();
+    if(mode==='profile'){
+      try{
+        const {paymentProfile:p}=await api('/api/profile/payment/read',{method:'POST',body:'{}'});
+        if(source.value===mode&&p)summary.textContent=p.accountNumber?
+          claimAccountSummary({payment_to:p.paymentTo,bank_name:p.bankName,account_number:p.accountNumber}):
+          'Complete My Profile or choose another account.';
+      }catch{if(source.value===mode)summary.textContent='Unable to preview account.'}
+    }
+  };
+  syncAdminWorkflowSelects();
+  source.onchange();
 }
 
 function emsStoreDraft(){
@@ -46,6 +102,7 @@ function emsStoreDraft(){
     paymentDate:$('#paymentDate').value,
     amount:$('#amount').value,
     evidence:selectedFiles(),
+    paymentDestination:claimAccountValue(),
     serviceOrderNumber:$('#emsServiceOrder').value
   };
 }
@@ -54,7 +111,7 @@ function emsRestoreDraft(view){
   const draft=emsDrafts[view];
   emsFormView=view;
   emsSavedDraft=draft?.savedDraft?{...draft.savedDraft}:null;
-  emsSetCategories(view);
+  emsSetCategories();
   payments=(draft?.payments||[]).map(item=>({...item,evidence:[...item.evidence]}));
   editingIndex=draft?.editingIndex??-1;
   revisionTarget=draft?.revisionTarget?{...draft.revisionTarget}:null;
@@ -68,6 +125,7 @@ function emsRestoreDraft(view){
   (draft?.evidence||[]).forEach(file=>evidence.items.add(file));
   $('#evidence').files=evidence.files;
   $('#emsServiceOrder').value=draft?.serviceOrderNumber||'';
+  renderClaimAccount(draft?.paymentDestination);
   $('#addPaymentBtn').textContent=editingIndex>=0?'Update Payment':'+ Add Payment';
   renderPayments();
   renderRevisionState();
@@ -88,6 +146,7 @@ function emsResetSessionState(){
   revisionTarget=null;
   rtRequestType='EXPENSE';
   $('#emsServiceOrder').value='';
+  $('#claimAccount').replaceChildren();
   renderPayments();
   resetPaymentForm();
   renderRevisionState();
@@ -166,7 +225,8 @@ function emsNavigate(view,filter=null){
   const canCreate=(view==='erf' && hasRole(currentEmployee,'ERF','REQUESTOR')) ||
     (view==='ecf' && hasRole(currentEmployee,'ECF','REQUESTOR'));
   $('#requestForm').classList.toggle('hidden',!canCreate);
-  $('#emsClaimFields').classList.toggle('hidden',view!=='ecf');
+  $('#emsClaimFields').classList.toggle('hidden',!canCreate);
+  $('#emsServiceOrder').parentElement.classList.toggle('hidden',view!=='ecf');
   if(view==='erf'||view==='ecf'||view==='requests'){
     $('#queueTitle').textContent=view==='requests'?'Request':view==='erf'?'Expense Requests':'Expense Claims';
     const data=window.emsBootstrap||{};
@@ -362,6 +422,7 @@ startRevision=async function(id){
     $('#requestFormTitle').textContent=`Revise ${data.request.ref_no}`;
     $('#emsServiceOrder').value=data.request.service_order_number||'';
   }
+  if(revisionTarget)renderClaimAccount({mode:'existing',summary:claimAccountSummary(data.request)||'No bank account'});
 };
 
 const emsOriginalCancelRevision=cancelRevision;
@@ -370,6 +431,7 @@ cancelRevision=function(){
   delete emsDrafts[emsFormView];
   emsOriginalCancelRevision();
   $('#emsServiceOrder').value='';
+  if(emsFormView)renderClaimAccount();
   emsNavigate(emsView);
 };
 
@@ -379,6 +441,9 @@ submitExpense=async function(){
   if(!['erf','ecf'].includes(emsView)) return;
   if(revisionTarget && revisionTarget.formType!==(emsView==='ecf'?'ECF':'ERF'))
     return msg('Open this revision from Request before submitting.','err');
+  const destination=claimAccountValue();
+  if(destination.mode==='manual'&&(!destination.paymentTo.trim()||!destination.bankCode||!destination.accountNumber.trim()))
+    return msg('Complete the beneficiary, bank and account number.','err');
   if(emsView!=='ecf'){
     emsSubmitting=true;
     try{return await emsOriginalSubmitExpense()}
@@ -389,6 +454,7 @@ submitExpense=async function(){
     return msg('Attach evidence for every payment.','err');
   const fd=new FormData();
   if(window.emsSubmissionOptions)for(const [key,value] of Object.entries(window.emsSubmissionOptions))fd.append(key,String(value));
+  fd.append('paymentDestination',JSON.stringify(destination));
   fd.append('serviceOrderNumber',$('#emsServiceOrder').value);
   fd.append('items',JSON.stringify(payments.map(item=>({
     category:item.category,purpose:item.purpose,paymentDate:item.paymentDate,

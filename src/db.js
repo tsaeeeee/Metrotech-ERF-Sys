@@ -1,6 +1,7 @@
+import {resolvePaymentAccount,saveErfDestination} from './payment-destination.js';
 import {saveCashAccess} from './cash.js';
 import {normalizeWorkflowOptions,buildWorkflowPlan,annotateProgress} from './workflow-policy.js';
-import {hasRole,normalizeWorkflowRoles,sameEmail,takeoverRole} from './access.js';
+import {isPaymentReviewer,hasRole,normalizeWorkflowRoles,sameEmail,takeoverRole} from './access.js';
 import pg from 'pg';
 import {archiveApprovedPacket} from './approval-archive.js';
 const { Pool } = pg;
@@ -413,6 +414,10 @@ export async function setManagedEmployeeActive(email,active) {
 }
 
 // Read only the current revision; keep item order and access scopes unchanged.
+const paymentStatus=`case when r.status='APPROVED' then
+  coalesce((select case when p.paid_at is null then 'UNPAID' else 'PAID' end
+    from request_payments p where p.request_id=r.id and p.revision=r.revision),'UNVERIFIED')
+  end as payment_status`;
 const requestItemSummary=`coalesce((select jsonb_agg(jsonb_build_object('category',i.category,'purpose',i.purpose) order by i.line_no)
   from request_items i where i.request_id=r.id and i.revision=r.revision),'[]'::jsonb) as payment_summary`;
 
@@ -469,7 +474,7 @@ export async function hasDecisionHistory(requestId,employee){
 }
 export async function listDecisionHistory(employee){
   // Approved records remain available after leaving the active request list.
-  return (await pool.query(`select r.*,${requestItemSummary},d.checker_email,
+  return (await pool.query(`select r.*,${paymentStatus},${requestItemSummary},d.checker_email,
       case r.status when 'PENDING_CHECK' then 'Checker' when 'PENDING_REVIEW' then 'Reviewer'
         when 'PENDING_APPROVAL' then 'Approver' end as waiting_for_role,
       case r.status when 'PENDING_CHECK' then coalesce(c.name,d.checker_email)
@@ -533,7 +538,7 @@ export async function getDashboardRequests(employee,{formType,state,offset=0}){
   const where=`${dashboardScope(employee)} and (r.form_type='ECF' or r.request_type='EXPENSE') and (${formParam}='ALL' or r.form_type=${formParam}) and r.status=any(${stateParam}::text[])`+ (state==='action'?` and (${actionScope(employee)})`:'');
   const count=await pool.query(`select count(*)::integer as total from requests r where ${where}`,args);
   const offsetParam=`$${args.push(offset)}`;
-  const rows=await pool.query(`select ${requestItemSummary},r.id,r.ref_no,r.form_type,r.requester_email,r.employee_name,r.request_date,
+  const rows=await pool.query(`select ${paymentStatus},${requestItemSummary},r.id,r.ref_no,r.form_type,r.requester_email,r.employee_name,r.request_date,
       r.total,r.status,r.revision,r.workflow_plan,r.reviewer_email,r.approver_email,d.checker_email,
       (select ca.actor_email from workflow_actions ca where ca.request_id=r.id and ca.revision=r.revision and ca.action='CHECK_APPROVED' order by ca.id desc limit 1) as checked_by_email,
       case r.status when 'PENDING_CHECK' then 'Checker' when 'PENDING_REVIEW' then 'Reviewer'
@@ -594,6 +599,7 @@ export async function createExpenseRequest(employee, items, timezone='Asia/Jakar
        employee.location,employee.division,normalizedType,total,plan.bypass?null:reviewer?.email||null,approver.email,plan.bypass?'PENDING_APPROVAL':'PENDING_REVIEW',plan,options.requestId||null]
     );
     const request=rows[0];
+    await saveErfDestination(client,request,options.paymentDestination);
     await insertItems(client, request.id, 1, items);
     await insertAction(client,request,employee,'SUBMITTED',null,request.status,'','REQUESTOR');
     if(plan.bypass)await insertAction(client,request,employee,'EXECUTIVE_BYPASS',null,request.status,plan.bypassReason,'APPROVER');
@@ -615,11 +621,7 @@ export async function createEcfClaim(employee,items,timezone='Asia/Jakarta',serv
       throw Object.assign(new Error('Claim total must be a positive whole number.'),{status:400});
     const plan=await buildWorkflowPlan(client,employee,'ECF',options);
     const checker=plan.bypass?null:plan.checker;
-    const profile=(await client.query(
-      `select * from employee_payment_profiles where lower(employee_email)=lower($1)`,[employee.email]
-    )).rows[0];
-    if(!profile?.payment_to||!profile?.bank_name||!profile?.bank_code||!profile?.account_number)
-      throw Object.assign(new Error('Complete payment information in My Profile first.'),{status:409});
+    const profile=await resolvePaymentAccount(client,employee.email,options.paymentDestination);
     const reviewer=plan.reviewers[0];
     const approver=await getSingleApproverTx(client,'ECF');
     const date=(await client.query(
@@ -676,18 +678,20 @@ async function insertAction(client, request, actor, action, fromStatus, toStatus
 
 export async function getRequestDetail(id) {
   const { rows } = await pool.query(
-    `select r.*,
+    `select r.*,${paymentStatus},
       req.signature_file as requestor_signature,
       rev.name as reviewer_name, rev.signature_file as reviewer_signature,
       app.name as approver_name, app.signature_file as approver_signature,
-      d.service_order_number,d.payment_to,d.bank_name,d.bank_code,
-      d.account_number,d.checker_email,d.checker_name,
+      d.service_order_number,coalesce(d.payment_to,ep.payment_to) as payment_to,
+      coalesce(d.bank_name,ep.bank_name) as bank_name,coalesce(d.bank_code,ep.bank_code) as bank_code,
+      coalesce(d.account_number,ep.account_number) as account_number,d.checker_email,d.checker_name,
       checker.signature_file as checker_signature
      from requests r
      join employees req on req.email=r.requester_email
      left join employees rev on rev.email=r.reviewer_email
      join employees app on app.email=r.approver_email
      left join ecf_details d on d.request_id=r.id
+     left join erf_payment_destinations ep on ep.request_id=r.id and ep.revision=r.revision
      left join employees checker on checker.email=d.checker_email
      where r.id=$1`, [id]
   );
@@ -792,6 +796,8 @@ export async function transitionRequest(id, actor, stage, decision, reason='',ex
       [id,toStatus,reject?note:'',stage==='REVIEW',actor.email,stage==='CHECK'&&approve]
     );
     const next=updated[0];
+    if(toStatus==='APPROVED')
+      await client.query('insert into request_payments(request_id,revision) values ($1,$2)',[id,next.revision]);
     await insertAction(
       client,next,actor,action,expected,toStatus,note,
       {CHECK:'CHECKER',REVIEW:'REVIEWER',APPROVAL:'APPROVER'}[stage]
@@ -887,6 +893,36 @@ export async function recallReviewedExpenseRequest(id,employee,reason){
   }catch(e){await client.query('rollback');throw e}finally{client.release()}
 }
 
+// Serialize payments with approval/recall, and re-check the current assignment
+// in the same transaction as the proof and audit entry.
+export async function confirmPayment(id,actor,revision,proof){
+  const client=await pool.connect();
+  try{
+    await client.query('begin');
+    await client.query('select pg_advisory_xact_lock(77123001)');
+    const request=(await client.query('select * from requests where id=$1 for update',[id])).rows[0];
+    if(!request)throw Object.assign(new Error('Request not found.'),{status:404});
+    await requireWorkflowRoleTx(client,actor,request.form_type,'REVIEWER');
+    if(!isPaymentReviewer(actor.email,request))
+      throw Object.assign(new Error('Only the assigned Reviewer can confirm payment.'),{status:403});
+    if(request.status!=='APPROVED'||request.revision!==revision)
+      throw Object.assign(new Error('This approval has changed. Refresh before confirming.'),{status:409});
+    const paid=await client.query(
+      `insert into request_payments(request_id,revision,paid_by,paid_at,proof_type,proof)
+       values ($1,$2,$3,now(),$4,$5)
+       on conflict(request_id,revision) do update
+         set paid_by=excluded.paid_by,paid_at=excluded.paid_at,proof_type=excluded.proof_type,proof=excluded.proof
+         where request_payments.paid_at is null
+       returning paid_at`,[id,revision,actor.email,proof.type,proof.data]);
+    if(!paid.rowCount)throw Object.assign(new Error('This payment is already confirmed.'),{status:409});
+    await insertAction(client,request,actor,'PAYMENT_CONFIRMED','APPROVED','APPROVED','','REVIEWER');
+    await client.query('commit');
+    return {payment_status:'PAID',paid_at:paid.rows[0].paid_at};
+  }catch(error){await client.query('rollback');throw error}
+  finally{client.release()}
+}
+
+
 export async function recallApprovedExpenseRequest(id,employee,reason){
   const note=String(reason||'').trim();
   if(!note) throw Object.assign(new Error('A recall reason is required.'),{status:400});
@@ -904,6 +940,8 @@ export async function recallApprovedExpenseRequest(id,employee,reason){
       throw Object.assign(new Error('This request is assigned to another Approver.'),{status:403});
     if(request.status!=='APPROVED')
       throw Object.assign(new Error('Only Approved requests can have their approval recalled.'),{status:409});
+    if((await client.query('select 1 from request_payments where request_id=$1 and revision=$2 and paid_at is not null',[id,request.revision])).rowCount)
+      throw Object.assign(new Error('A paid approval cannot be recalled.'),{status:409});
     // Archive successfully before changing status. Failure leaves approval intact.
     await archiveApprovedPacket(request);
     const {rows:updated}=await client.query(
@@ -942,6 +980,11 @@ export async function reviseExpenseRequest(id, employee, items, {serviceOrderNum
     const approverEmail=(await getSingleApproverTx(client,request.form_type)).email;
     if(request.form_type==='ECF'){
       const checker=plan.bypass?null:plan.checker;
+      const account=await resolvePaymentAccount(client,employee.email,options.paymentDestination,true);
+      if(account)await client.query(
+        `update ecf_details set payment_to=$2,bank_name=$3,bank_code=$4,account_number=$5 where request_id=$1`,
+        [id,account.payment_to,account.bank_name,account.bank_code,account.account_number]
+      );
       await client.query('update ecf_details set checker_email=$2,checker_name=$3,updated_at=now() where request_id=$1',[id,checker?.email||null,checker?.name||null]);
     }
     const {rows:updated}=await client.query(
@@ -956,6 +999,7 @@ export async function reviseExpenseRequest(id, employee, items, {serviceOrderNum
         [id,String(serviceOrderNumber||'').trim().slice(0,100)||'-']
       );
     }
+    if(request.form_type==='ERF')await saveErfDestination(client,next,options.paymentDestination);
     await insertItems(client,id,newRevision,items);
     await insertAction(client,next,employee,'REVISED',oldStatus,next.status,'','REQUESTOR');
     if(plan.bypass)await insertAction(client,next,employee,'EXECUTIVE_BYPASS',oldStatus,next.status,plan.bypassReason,'APPROVER');

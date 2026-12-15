@@ -47,7 +47,10 @@ try{
     assert.equal((await client.query("select workflow_plan from requests where ref_no='ERF-LEGACY'")).rows[0].workflow_plan,null);
   }finally{client.release()}
   await pool.query(await fs.readFile(new URL('../sql/migrations/020-cash-tracker.sql',import.meta.url),'utf8'));
+  const paymentsSql=await fs.readFile(new URL('../sql/migrations/021-request-payments.sql',import.meta.url),'utf8');
+  await pool.query(paymentsSql);await pool.query(paymentsSql);
   const legacy=await db.getRequestDetail((await pool.query("select id from requests where ref_no='ERF-LEGACY'")).rows[0].id);
+  assert.equal(legacy.request.payment_status,'UNVERIFIED');
   assert.equal(legacy.actions[0].reason,'Existing audit');
   await pool.query("update employees set active=false where email like 'Legacy%'");
   const full={ERF:['REQUESTOR','REVIEWER','APPROVER'],ECF:['REQUESTOR','CHECKER','REVIEWER','APPROVER']};
@@ -103,6 +106,11 @@ try{
   assert(bd.actions.some(a=>a.action==='EXECUTIVE_BYPASS'&&a.reason==='Executive direct approval'));
   assert.equal(bd.request.reviewer_signature,null);
   assert.equal(bd.request.reviewer_name,'Bypassed by executive');
+  assert.equal(bd.request.payment_status,'UNPAID');
+  const receipt={type:'image/png',data:Buffer.from('proof fixture')};
+  await assert.rejects(db.confirmPayment(bypass.id,owner,1,receipt),e=>e.status===403);
+  await db.confirmPayment(bypass.id,dimas,1,receipt);
+  assert.equal((await db.getRequestDetail(bypass.id)).request.payment_status,'PAID');
   // Status alone, or a fabricated plan without bypass audit, cannot authorize self-approval.
   const forged=await create(owner);
   await pool.query("update requests set status='PENDING_APPROVAL',workflow_plan=jsonb_set(workflow_plan,'{bypass}','true') where id=$1",[forged.id]);

@@ -72,7 +72,15 @@ try{
   const bankText=firstPageItems.filter(item=>item.str.trim() && item.transform[4]>=385 && item.transform[5]>620 && item.transform[5]<745);
   assert(bankText.length>4,'Long account-holder and bank names should wrap.');
   assert(bankText.every(item=>item.transform[4]+item.width<=545.1),'Bank text must stay inside the right column.');
-  assert(!text.includes('Account Number'),'ERF PDFs must not gain the ECF bank section.');
+  assert(!text.includes('Account Number'),'ERF without a destination must keep the original layout.');
+  const erfBankPath=path.join(dir,'erf-bank.pdf');
+  await buildFormPdf({request:{...request,form_type:'ERF',...bank},
+    items:[{...items[0],category:'Meals',purpose:'Meals',amount:100000}],outPath:erfBankPath});
+  const erfBankPdf=await getDocument({data:new Uint8Array(await fs.readFile(erfBankPath)),useSystemFonts:true}).promise;
+  const erfBankText=(await (await erfBankPdf.getPage(1)).getTextContent()).items.map(item=>item.str).join(' ');
+  assert(erfBankText.includes('Payment To')&&erfBankText.includes(bank.account_number),'ERF destination missing.');
+  assert(!erfBankText.includes('Checked By'),'Payment destination must not add a Checker to ERF.');
+  await erfBankPdf.destroy();
   await ecfPdf.destroy();
   console.log('PDF_WRAP_SMOKE_OK');
 }finally{

@@ -20,7 +20,6 @@ function executiveChoice(takeover=false){
     modal.querySelector('form').onsubmit=e=>{e.preventDefault();if($('#executiveChoiceReason').value.trim())finishExecutiveChoice(true)};
     modal.querySelector('[data-choice="normal"]').onclick=()=>finishExecutiveChoice(false);
     modal.querySelector('[data-choice="cancel"]').onclick=()=>finishExecutiveChoice(null);
-    modal.onclick=e=>{if(e.target===modal)finishExecutiveChoice(null)};
     $('#executiveChoiceReason').oninput=()=>{modal.querySelector('[data-choice="confirm"]').disabled=!$('#executiveChoiceReason').value.trim()};
     modal.onkeydown=e=>{
       if(e.key==='Escape'){e.preventDefault();e.stopPropagation();finishExecutiveChoice(null)}

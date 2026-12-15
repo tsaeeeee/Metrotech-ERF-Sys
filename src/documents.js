@@ -381,7 +381,7 @@ async function buildMockFormPdf({request,items,outPath}) {
     ['Division',request.division]
   ];
   let infoBottom=645;
-  if(request.form_type==='ECF'){
+  if(request.form_type==='ECF'||request.account_number){
     const bankRows=[
       ['Payment To',request.payment_to],
       ['Bank Name',request.bank_name],

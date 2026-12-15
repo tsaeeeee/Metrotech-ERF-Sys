@@ -86,8 +86,8 @@ export function installCashRoutes(app,{pool,requireUser,requireAdmin,upload}){
     const where="a.action in ('CREATED','UPDATED','DELETED','VOIDED','LEGACY_IMPORTED','BOOK_CREATED')";
     const total=(await pool.query(`select count(*)::int total from cash_audit a where ${where}`)).rows[0].total;
     const logs=(await pool.query(`select a.id::text,a.action,a.entry_id,a.reason,a.created_at,a.actor_email,
-      case when a.action='UPDATED' then jsonb_build_object('activity',a.before_data->>'activity','income',a.before_data->>'income','outcome',a.before_data->>'outcome') end before_values,
-      case when a.action='UPDATED' then jsonb_build_object('activity',a.after_data->>'activity','income',a.after_data->>'income','outcome',a.after_data->>'outcome') end after_values,
+      case when a.action='UPDATED' then jsonb_build_object('category',a.before_data->>'category','activity',a.before_data->>'activity','income',a.before_data->>'income','outcome',a.before_data->>'outcome') end before_values,
+      case when a.action='UPDATED' then jsonb_build_object('category',a.after_data->>'category','activity',a.after_data->>'activity','income',a.after_data->>'income','outcome',a.after_data->>'outcome') end after_values,
       coalesce(nullif(u.name,''),a.actor_email) actor_name,
       coalesce(a.after_data->>'activity',e.activity,'') activity,coalesce(b.label,a.after_data->>'label','') book,
       case when a.action='LEGACY_IMPORTED' then a.after_data->>'count' end imported_count,
@@ -127,8 +127,13 @@ export function installCashRoutes(app,{pool,requireUser,requireAdmin,upload}){
       if(before.voided||before.version!==req.body.version)fail('Entry changed. Refresh before editing.',409);
       if(before.kind==='OPENING'&&cents(outcome)>0n)fail('Opening entries must use income only.');
       if(cents(income)>0n&&cents(outcome)>0n&&!(before.origin==='LEGACY'&&cents(before.income)>0n&&cents(before.outcome)>0n))fail('Choose either income or outcome.');
-      if(before.activity===activity&&before.income===income&&before.outcome===outcome)return before;
-      const row=(await client.query('update cash_entries set activity=$2,income=$3,outcome=$4,version=version+1,updated_at=now() where id=$1 returning *',[before.id,activity,income,outcome])).rows[0];
+      const category=req.body.category===undefined?before.category:text(req.body.category,120);
+      if(!category)fail('Category is required.');
+      if(category!==before.category&&!CASH_CATEGORIES.includes(category)&&
+        !(await client.query('select 1 from cash_entries where category=$1 limit 1',[category])).rowCount)
+        fail('Choose a category from the list.');
+      if(before.category===category&&before.activity===activity&&before.income===income&&before.outcome===outcome)return before;
+      const row=(await client.query('update cash_entries set activity=$2,income=$3,outcome=$4,category=$5,version=version+1,updated_at=now() where id=$1 returning *',[before.id,activity,income,outcome,category])).rows[0];
       await audit(client,req.employee.email,'UPDATED',row.id,'',before,row);return row;
     });res.json(result);
   }));

@@ -1,7 +1,8 @@
+import {readPaymentProof} from './payment-proof.js';
 import {installCashRoutes,cashAccess} from './cash.js';
 import {installDraftRoutes} from './drafts.js';
 import {submissionOptions,reviewRecipients,pendingRecipients} from './workflow-policy.js';
-import {hasRole,sameEmail,recallRole,isWorkflowParticipant} from './access.js';
+import {isPaymentReviewer,hasRole,sameEmail,recallRole,isWorkflowParticipant} from './access.js';
 import 'dotenv/config';
 import express from 'express';
 import helmet from 'helmet';
@@ -15,7 +16,7 @@ import {
   pool,workflowLockPool,pingDb,getEmployee,authenticateLocalUser,changeEmployeePassword,updateEmployeeSignature,listManagedEmployees,
   createManagedEmployee,updateManagedEmployee,setManagedEmployeeActive,ensureBootstrapAdminCredentials,
   listRequestsForEmployee,listDecisionHistory,hasDecisionHistory,listTasksForEmployee,listMyRequests,getEcfRole,getEmsDashboard,getDashboardRequests,
-  createExpenseRequest,createEcfClaim,
+  confirmPayment,createExpenseRequest,createEcfClaim,
   getRequestDetail,setDocumentPaths,transitionRequest,takeOverRequest,recallExpenseRequest,recallReviewedExpenseRequest,recallApprovedExpenseRequest,reviseExpenseRequest
 } from './db.js';
 import { buildEvidencePdf,buildFormPdf } from './documents.js';
@@ -621,7 +622,7 @@ app.post('/api/requests',requireUser,upload.any(),async(req,res,next)=>{
     if(requestType!=='EXPENSE') return res.status(400).json({error:'Use Expense Claim (ECF) for claims.'});
     const {items,files}=parseItemsAndFiles(req,requestType);
     const runtimeSettings=await getRuntimeAppSettings();
-    const request=await createExpenseRequest(req.employee,items,runtimeSettings.timezone,requestType,submissionOptions(req.body));
+    const request=await createExpenseRequest(req.employee,items,runtimeSettings.timezone,requestType,{...submissionOptions(req.body),paymentDestination:req.body.paymentDestination});
 
     await persistOriginals(request.id,1,files);
     const {detail}=await generateSubmissionDocs(request.id,files);
@@ -643,7 +644,7 @@ app.post('/api/ecf/claims',requireUser,upload.any(),async(req,res,next)=>{
     const {items,files}=parseItemsAndFiles(req,'REIMBURSEMENT');
     const settings=await getRuntimeAppSettings();
     const request=await createEcfClaim(req.employee,items,settings.timezone,
-      String(req.body.serviceOrderNumber||'').trim().slice(0,100),submissionOptions(req.body));
+      String(req.body.serviceOrderNumber||'').trim().slice(0,100),{...submissionOptions(req.body),paymentDestination:req.body.paymentDestination});
     await persistOriginals(request.id,1,files);
     const {detail}=await generateSubmissionDocs(request.id,files);
     await sendWorkflowMail({event:'SUBMITTED',request:detail.request,to:pendingRecipients(detail.request),
@@ -692,7 +693,7 @@ app.post('/api/requests/:id/revise',requireUser,upload.any(),withRequestWorkflow
 
     const {items,files}=await parseRevisionItemsAndFiles(req,currentDetail);
     const request=await reviseExpenseRequest(req.params.id,req.employee,items,{
-      ...submissionOptions(req.body),serviceOrderNumber:req.body.serviceOrderNumber
+      ...submissionOptions(req.body),serviceOrderNumber:req.body.serviceOrderNumber,paymentDestination:req.body.paymentDestination
     });
     await persistOriginals(request.id,request.revision,files);
     const {detail}=await generateSubmissionDocs(request.id,files);
@@ -708,6 +709,37 @@ app.post('/api/requests/:id/revise',requireUser,upload.any(),withRequestWorkflow
   }catch(e){next(e)}
 }));
 
+function canConfirmPayment(employee,request){
+  return request.status==='APPROVED'&&request.payment_status!=='PAID'&&
+    isPaymentReviewer(employee.email,request)&&hasRole(employee,request.form_type,'REVIEWER');
+}
+const uploadProof=multer({storage:multer.memoryStorage(),limits:{fileSize:5*1024*1024,files:1,fields:2,fieldSize:64}});
+app.post('/api/requests/:id/payment',requireUser,uploadProof.single('proof'),withRequestWorkflowLock(async(req,res)=>{
+  const revision=Number(req.body?.revision);
+  if(req.body?.confirmed!=='true'||!Number.isSafeInteger(revision)||revision<1)
+    return res.status(400).json({error:'Confirm the transfer and request revision.'});
+  const detail=await getRequestDetail(req.params.id);
+  if(!detail||!await canViewRequest(req.employee,detail.request))return res.status(404).json({error:'Request not found.'});
+  if(detail.request.status!=='APPROVED'||detail.request.payment_status==='PAID'||detail.request.revision!==revision)
+    return res.status(409).json({error:'Payment unavailable. Refresh this approval.'});
+  if(!canConfirmPayment(req.employee,detail.request))return res.status(403).json({error:'Only the assigned Reviewer can confirm payment.'});
+  const proof=await readPaymentProof(req.file);
+  res.json(await confirmPayment(req.params.id,req.employee,revision,proof));
+}));
+
+app.get('/api/requests/:id/payment/proof',requireUser,async(req,res)=>{
+  const detail=await getRequestDetail(req.params.id);
+  if(!detail||detail.request.payment_status!=='PAID'||!await canViewRequest(req.employee,detail.request))
+    return res.status(404).end();
+  const row=(await pool.query(
+    'select proof,proof_type from request_payments where request_id=$1 and revision=$2 and paid_at is not null',
+    [detail.request.id,detail.request.revision])).rows[0];
+  if(!row)return res.status(404).end();
+  const ext={'image/jpeg':'jpg','image/png':'png','application/pdf':'pdf'}[row.proof_type];
+  res.set('Cache-Control','private, no-store').attachment('transfer-proof.'+ext).type(row.proof_type).send(row.proof);
+});
+
+
 app.get('/api/requests/:id',requireUser,async(req,res,next)=>{
   try{
     const detail=await getRequestDetail(req.params.id);
@@ -721,7 +753,7 @@ app.get('/api/requests/:id',requireUser,async(req,res,next)=>{
       originals.filter(name=>name.startsWith(`${String(item.line_no).padStart(2,'0')}-`)).length===(item.evidence_names||[]).length
     }));
     res.json({
-      request:safeRequest,
+      request:{...safeRequest,can_confirm_payment:canConfirmPayment(req.employee,safeRequest)},
       items,
       actions:detail.actions,
       documents:{packet:!!form_pdf_path,form:!!form_pdf_path,evidence:!!evidence_pdf_path}

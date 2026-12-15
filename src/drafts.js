@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {hasRole,sameEmail} from './access.js';
+import {paymentDestination} from './payment-destination.js';
 import {submissionOptions,pendingRecipients} from './workflow-policy.js';
 
 const fail=(message,status=400)=>{throw Object.assign(new Error(message),{status})};
@@ -75,6 +76,7 @@ function normalizeDraft(body,files,maxBytes){
   const payment=x=>({category:text(x?.category,120),purpose:text(x?.purpose,4000),paymentDate:text(x?.paymentDate,10),amount:text(x?.amount,30)});
   const payload={formType:value.formType,payments:value.payments.map(payment),editor:payment(value.editor),
     editingIndex:Number(value.editingIndex??-1),serviceOrderNumber:text(value.serviceOrderNumber,100)};
+  payload.paymentDestination=paymentDestination(value.paymentDestination,{draft:true,optional:value.formType==='ERF'});
   if(!Number.isInteger(payload.editingIndex)||payload.editingIndex< -1||payload.editingIndex>=payload.payments.length)fail('Invalid payment being edited.');
   const fields=new Set(['editor',...payload.payments.map((_,i)=>`payment_${i}`)]);
   if(files.length>64||files.reduce((sum,f)=>sum+f.size,0)>maxBytes)fail(`Total evidence exceeds ${maxBytes/1024/1024} MB.`);
@@ -149,7 +151,7 @@ export function installDraftRoutes(app,deps){
       const files=await Promise.all(draft.files.map(async f=>{const file=await store.file(req.employee.email,draft,f.id);return {originalname:file.name,mimetype:file.type,size:file.size,fieldname:file.field.replace('payment_','evidence_'),buffer:file.buffer}}));
       const {items}=parseItemsAndFiles({body:{items:JSON.stringify(state.payments)},files},draft.formType==='ECF'?'REIMBURSEMENT':'EXPENSE');
       const settings=await getRuntimeAppSettings();
-      const options={...submissionOptions(req.body),requestId:draft.id};
+      const options={...submissionOptions(req.body),requestId:draft.id,paymentDestination:state.paymentDestination};
       if(draft.formType==='ECF')await createEcfClaim(req.employee,items,settings.timezone,state.serviceOrderNumber.trim(),options);
       else await createExpenseRequest(req.employee,items,settings.timezone,'EXPENSE',options);
       detail=await getRequestDetail(draft.id);

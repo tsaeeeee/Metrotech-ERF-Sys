@@ -306,3 +306,19 @@ body.ems-theme {
   .ems-theme .ems-metric-cell strong{font-size:clamp(14px,4vw,21px)}
   #emsDrafts>.row{align-items:flex-start;gap:12px;flex-wrap:wrap}
 }
+
+.ems-theme .ems-claim-fields {max-width:none;display:grid;grid-template-columns:1fr 1fr;gap:14px}
+#claimAccount {min-width:0;display:grid;gap:8px}
+#claimAccountSummary:empty {display:none}
+#claimAccount .custom-select-menu {width:100%}
+#claimAccount .opens-up .custom-select-menu {top:auto;bottom:calc(100% + 6px)}
+.claim-account-fields {display:grid;gap:10px}
+@media(max-width:760px){.ems-theme .ems-claim-fields {grid-template-columns:minmax(0,1fr)}}
+
+.payment-col {text-align:center;white-space:nowrap}
+.ems-theme .payment-paid {color:#067647;background:#ecfdf3}
+.ems-theme .payment-unverified {color:#495057;background:#f1f3f5}
+#paymentSection h3 {display:flex;align-items:center;gap:10px}
+.payment-confirm {display:grid;gap:12px;justify-items:start;grid-template-columns:minmax(0,1fr)}
+.payment-confirm .cash-file-picker {max-width:100%}
+.payment-confirm .file-pick-info {line-height:1.5}

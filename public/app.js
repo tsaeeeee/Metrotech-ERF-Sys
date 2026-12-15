@@ -240,9 +240,9 @@ async function loadMe(){
 
     const fields=[
       ['Employee ID',employee.employee_id],
-      ['Department',employee.department],
-      ['Location',employee.location],
-      ['Division',employee.division]
+      ['Division',employee.department],
+      ['Department',employee.division],
+      ['Location',employee.location]
     ];
     $('#profile').innerHTML=fields.map(([a,b])=>`<div><label>${a}</label><strong>${esc(b)}</strong></div>`).join('');
     renderRequests(requests);
@@ -266,7 +266,67 @@ async function loadMe(){
   }
 }
 
+function paymentBadge(r){
+  if(r.status!=='APPROVED')return '';
+  const label={PAID:'Paid',UNPAID:'Unpaid',UNVERIFIED:'Unverified'}[r.payment_status]||'Unverified';
+  return `<span class="status payment-${label.toLowerCase()}">${label}</span>`;
+}
+
+function renderPayment(r){
+  const section=$('#paymentSection');
+  section.replaceChildren();
+  section.classList.toggle('hidden',r.status!=='APPROVED');
+  if(r.status!=='APPROVED')return;
+  const url='/api/requests/'+encodeURIComponent(r.id)+'/payment';
+  section.innerHTML=`<h3>Payment Status ${paymentBadge(r)}</h3>`;
+  if(r.payment_status==='PAID'){
+    section.insertAdjacentHTML('beforeend',`<a class="btn ghost" href="${url}/proof" download>Download Transfer Proof</a>`);
+    return;
+  }
+  if(!r.can_confirm_payment)return;
+  section.insertAdjacentHTML('beforeend',`<form class="payment-confirm">
+    <label><input name="confirmed" type="checkbox" required> I confirm that ${esc(rupiah(r.total))} has been transferred for ${esc(r.ref_no)}.</label>
+    <div class="cash-file-picker">
+      <input name="proof" class="file-input-hidden" type="file" accept="application/pdf,image/png,image/jpeg" aria-label="Transfer proof" tabindex="-1" required>
+      <button type="button" class="btn ghost file-pick-btn">Choose File</button>
+      <span class="file-pick-info" aria-live="polite">PDF, PNG or JPG · Max 5 MB</span>
+    </div>
+    <button type="submit" class="btn primary" disabled>Submit Payment Confirmation</button>
+  </form>`);
+  const form=section.querySelector('form'),submit=form.querySelector('[type=submit]');
+  const {confirmed,proof}=form.elements;
+  form.querySelector('.file-pick-btn').onclick=()=>proof.click();
+  form.onchange=()=>{
+    const file=proof.files[0];
+    const valid=file&&file.size>0&&file.size<=5242880&&['application/pdf','image/png','image/jpeg'].includes(file.type);
+    submit.disabled=!confirmed.checked||!valid;
+    form.querySelector('.file-pick-info').textContent=valid?file.name:'Choose a PDF, PNG or JPG up to 5 MB.';
+  };
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(submit.disabled||!confirmed.checked||!proof.files.length||currentDetailId!==r.id)return;
+    const body=new FormData();
+    body.set('confirmed','true');body.set('revision',String(r.revision));body.set('proof',proof.files[0]);
+    submit.disabled=true;form.inert=true;emsSetActionLoading(submit,'Submitting…');
+    const owner=currentEmployee?.email;
+    try{
+      await api(url,{method:'POST',body});
+      if(currentEmployee?.email!==owner)return;
+      if(form.isConnected)closeDetail();
+      msg('Payment confirmed.');
+      if(emsView==='history')await emsLoadDashboardRequests();
+    }catch(error){
+      if(currentEmployee?.email===owner)msg(error.message,'err');
+    }finally{
+      form.inert=false;emsClearActionLoading(submit,'Submit Payment Confirmation');form.onchange();
+    }
+  };
+}
+
+
 function renderRequests(requests,tableId='table',bodyId='tbody',emptyId='empty'){
+  const showPayment=requests.some(r=>r.status==='APPROVED');
+  $(`#${tableId} .payment-col`).classList.toggle('hidden',!showPayment);
   if(!requests.length){
     $(`#${emptyId}`).classList.remove('hidden');
     $(`#${tableId}`).classList.add('hidden');
@@ -297,6 +357,7 @@ function renderRequests(requests,tableId='table',bodyId='tbody',emptyId='empty')
       <td>${String(r.request_date).slice(0,10)}</td>
       <td class="money">${rupiah(r.total)}</td>
       <td class="status-col"><span class="status ${esc(r.status)}">${esc(r.status)}</span>${tableId==='decisionHistoryTable'&&r.waiting_for_role?`<div class="progress-waiting">Waiting for: ${esc(r.waiting_for_name||r.waiting_for_role)} (${esc(r.waiting_for_role)})</div>`:''}</td>
+      ${showPayment?`<td class="payment-col">${paymentBadge(r)}</td>`:''}
       <td class="rev-col">${r.revision}</td>
       <td class="actions action-col">${currentEmployee.role==='ADMIN'?'—':`<button class="btn tiny ghost" onclick="openRequest('${r.id}')">Open</button> ${savePdf} ${approvalRecall} ${recall} ${revise}`}</td>
     </tr>`;
@@ -323,9 +384,9 @@ function openProfileModal(){
     ['Name',currentEmployee.name],
     ['Email',currentEmployee.email],
     ['Employee ID',currentEmployee.employee_id],
-    ['Department',currentEmployee.department],
+    ['Division',currentEmployee.department],
     ['Location',currentEmployee.location],
-    ['Division',currentEmployee.division],
+    ['Department',currentEmployee.division],
     ['Roles',`ERF: ${rolesFor(currentEmployee,'ERF').join(', ')||'No Access'} · ECF: ${rolesFor(currentEmployee,'ECF').join(', ')||'No Access'}`]
   ];
   $('#lockedProfileGrid').innerHTML=fields.map(([label,value])=>`
@@ -351,9 +412,6 @@ function closeProfileModal(){
     document.body.classList.remove('modal-open');
 }
 
-function profileBackdrop(e){
-  if(e.target.id==='profileModal') closeProfileModal();
-}
 
 async function changeProfilePassword(event){
   event.preventDefault();
@@ -718,9 +776,6 @@ function closeAdminUserModal(){
     document.body.classList.remove('modal-open');
 }
 
-function adminUserBackdrop(e){
-  if(e.target.id==='adminUserModal') closeAdminUserModal();
-}
 
 async function saveAdminUser(event){
   event.preventDefault();
@@ -1163,6 +1218,7 @@ function renderDetailSummary(r){
   ];
   const rows=[];
   const columns=r.form_type==='ECF'?1:2;
+  if(columns===2&&r.account_number)fields.push(['Payment To',r.payment_to],['Bank Account',r.bank_name+' · '+r.account_number]);
   if(columns===2)rows.push(`<tr><th scope="row">Requestor</th><td colspan="3">${esc(r.employee_name||r.requester_email||'—')}</td></tr>`);
   for(let i=0;i<fields.length;i+=columns){
     rows.push(`<tr>${fields.slice(i,i+columns).map(([label,value])=>`<th scope="row">${esc(label)}</th><td>${esc(value??'—')}</td>`).join('')}</tr>`);
@@ -1180,6 +1236,7 @@ async function openRequest(id){
     $('#detailRef').textContent=r.ref_no;
     $('#detailMeta').textContent=`${r.employee_name} · Revision ${r.revision} · ${r.status}`;
     renderDetailSummary(r);
+    renderPayment(r);
 
     $('#detailItems').innerHTML=data.items.map(it=>`<tr>
       <td>${it.line_no}</td><td>${categoryBadge(it.category)}</td><td>${esc(it.purpose)}</td>
@@ -1219,6 +1276,7 @@ async function openRequest(id){
 }
 
 function closeDetail(){
+  $('#paymentSection').replaceChildren();
   $('#detailModal').classList.add('hidden');
   $('#formPdfViewer').innerHTML='';
   $('#evidencePdfViewer').innerHTML='';
@@ -1227,7 +1285,6 @@ function closeDetail(){
   document.body.classList.remove('modal-open');
 }
 
-function modalBackdrop(e){ if(e.target.id==='detailModal') closeDetail(); }
 function syncRejectButton(){ $('#rejectBtn').disabled=!$('#decisionReason').value.trim(); }
 
 async function sendDecision(decision){

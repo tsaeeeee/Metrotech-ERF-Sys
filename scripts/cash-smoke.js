@@ -139,13 +139,14 @@ try{
   assert.equal((await http('/api/cash/overview?book='+book.id,vc)).data.totals.balance,'-165726.00');
   const editable={...entry,id:randomUUID(),activity:'Editable cash record',income:'0.10'};
   assert.equal((await http('/api/cash/entries',mc,'POST',editable)).status,201);
-  const change={activity:'Updated cash record',income:'42.02',outcome:'0.00',version:1};
+  const change={category:'Bank Action',activity:'Updated cash record',income:'42.02',outcome:'0.00',version:1};
   for(const cookie of [vc,nc,ac]){
     assert.equal((await http(`/api/cash/entries/${editable.id}`,cookie,'PATCH',change)).status,403);
     assert.equal((await http(`/api/cash/entries/${editable.id}`,cookie,'DELETE',{version:1,reason:'Test'})).status,403);
   }
   assert.equal((await http(`/api/cash/entries/${editable.id}`,mc,'PATCH',{...change,income:'-1'})).status,400);
   assert.equal((await http(`/api/cash/entries/${editable.id}`,mc,'PATCH',{...change,outcome:'1'})).status,400);
+  assert.equal((await http(`/api/cash/entries/${editable.id}`,mc,'PATCH',{...change,category:' '})).status,400);
   const edits=await Promise.all([1,2].map(()=>http(`/api/cash/entries/${editable.id}`,mc,'PATCH',change)));
   assert.deepEqual(edits.map(r=>r.status).sort(),[200,409]);
   const updatedEntry=(await http(`/api/cash/entries/${editable.id}/audit`,vc)).data;
@@ -155,6 +156,9 @@ try{
   assert.equal(updatedEntry.audit[0].after_data.activity,change.activity);
   assert.equal((await http('/api/cash/overview?book='+book.id,vc)).data.totals.balance,'-165683.98');
   const updateLog=(await http('/api/cash/log',vc)).data.logs.find(r=>r.entry_id===editable.id&&r.action==='UPDATED');
+  assert.equal(updateLog.before_values.category,'Cash Deposit');
+  assert.equal(updateLog.after_values.category,change.category);
+  assert.equal(updatedEntry.entry.category,change.category);
   assert.equal(updateLog.before_values.income,'0.10');assert.equal(updateLog.after_values.income,'42.02');
   assert.equal((await http(`/api/cash/entries/${editable.id}`,mc,'DELETE',{version:2,reason:''})).status,400);
   assert.equal((await http(`/api/cash/entries/${editable.id}`,mc,'DELETE',{version:1,reason:'Stale'})).status,409);

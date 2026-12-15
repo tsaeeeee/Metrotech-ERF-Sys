@@ -30,7 +30,7 @@ function emsDraftForm(){
   const values=item=>({category:item.category,purpose:item.purpose,paymentDate:item.paymentDate,amount:item.amount});
   const editor={category:$('#category').value,purpose:$('#purpose').value,paymentDate:$('#paymentDate').value,amount:$('#amount').value};
   const form=new FormData();
-  form.append('draft',JSON.stringify({formType,payments:payments.map(values),editor,editingIndex,serviceOrderNumber:$('#emsServiceOrder').value}));
+  form.append('draft',JSON.stringify({formType,payments:payments.map(values),editor,editingIndex,paymentDestination:claimAccountValue(),serviceOrderNumber:$('#emsServiceOrder').value}));
   if(emsSavedDraft)form.append('version',String(emsSavedDraft.version));
   payments.forEach((payment,index)=>(payment.evidence||[]).forEach(file=>{
     if(!(file instanceof File))throw new Error('Reopen this draft to load its evidence before saving.');
@@ -103,7 +103,7 @@ async function emsOpenSavedDraft(id){
     const state=draft.payload,view=draft.formType.toLowerCase();
     emsStoreDraft();
     emsDrafts[view]={payments:state.payments.map((item,i)=>({...item,amount:Number(item.amount)||0,evidence:evidence(`payment_${i}`)})),
-      ...state.editor,evidence:evidence('editor'),editingIndex:state.editingIndex,serviceOrderNumber:state.serviceOrderNumber,
+      ...state.editor,evidence:evidence('editor'),editingIndex:state.editingIndex,serviceOrderNumber:state.serviceOrderNumber,paymentDestination:state.paymentDestination,
       requestType:draft.formType==='ECF'?'REIMBURSEMENT':'EXPENSE',revisionTarget:null,
       savedDraft:{id:draft.id,version:draft.version,updatedAt:draft.updatedAt,committed:draft.committed}};
     emsFormView=null;emsDraftBusy=false;emsNavigate(view);
@@ -123,7 +123,6 @@ function emsDeleteConfirmation(){
   return new Promise(resolve=>{
     const close=value=>{modal.remove();if(!document.querySelector('.modal:not(.hidden)'))document.body.classList.remove('modal-open');previous?.focus();resolve(value)};
     modal.querySelector('[data-cancel]').onclick=()=>close(false);modal.querySelector('[data-confirm]').onclick=()=>close(true);
-    modal.onclick=event=>{if(event.target===modal)close(false)};
     modal.onkeydown=event=>{
       if(event.key==='Escape'){event.preventDefault();close(false)}
       if(event.key==='Tab'){event.preventDefault();(document.activeElement===modal.querySelector('[data-cancel]')?modal.querySelector('[data-confirm]'):modal.querySelector('[data-cancel]')).focus()}
